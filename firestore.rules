@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function profile(uid) { return get(/databases/$(database)/documents/users/$(uid)); }
+    function role(r) { return signedIn() && profile(request.auth.uid).data.role == r; }
+    function assigned(patientId) {
+      return role('specialist') &&
+        profile(patientId).data.role == 'patient' &&
+        profile(patientId).data.assignedSpecialistId == request.auth.uid;
+    }
+    function canReadPatient(patientId) {
+      return signedIn() && (request.auth.uid == patientId || assigned(patientId));
+    }
+    function validVideo(value) {
+      return value is string && value.size() <= 500 &&
+        (value == '' || value.matches('https://.+'));
+    }
+
+    match /users/{userId} {
+      // Signed-in patient can self-register with a fixed patient role ONLY.
+      // Specialists must be provisioned by an admin in Firebase Console / Admin SDK.
+      allow create: if signedIn() && request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly(['role','displayName','assignedSpecialistId','createdAt']) &&
+        request.resource.data.keys().hasAll(['role','displayName','assignedSpecialistId','createdAt']) &&
+        request.resource.data.role == 'patient' &&
+        request.resource.data.assignedSpecialistId == '' &&
+        request.resource.data.displayName is string &&
+        request.resource.data.displayName.size() > 0 &&
+        request.resource.data.displayName.size() <= 80 &&
+        request.resource.data.createdAt == request.time;
+
+      allow read: if signedIn() && (request.auth.uid == userId ||
+        (role('specialist') && resource.data.role == 'patient' &&
+          resource.data.assignedSpecialistId == request.auth.uid));
+
+      // A clinician can *only* accept a patient's existing opt-in pair request.
+      // No one can change the role or other profile fields from the client.
+      allow update: if role('specialist') &&
+        resource.data.role == 'patient' &&
+        resource.data.assignedSpecialistId == '' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedSpecialistId']) &&
+        request.resource.data.assignedSpecialistId == request.auth.uid &&
+        exists(/databases/$(database)/documents/pairRequests/$(userId)) &&
+        get(/databases/$(database)/documents/pairRequests/$(userId)).data.specialistId == request.auth.uid &&
+        get(/databases/$(database)/documents/pairRequests/$(userId)).data.patientId == userId;
+      allow delete: if false;
+
+      match /clinical/{docId} {
+        allow read: if docId == 'profile' && canReadPatient(userId);
+        allow create, update: if docId == 'profile' && assigned(userId) &&
+          request.resource.data.keys().hasOnly(['diagnosis','joint','notes','updatedAt']) &&
+          request.resource.data.keys().hasAll(['diagnosis','joint','notes','updatedAt']) &&
+          request.resource.data.diagnosis is string && request.resource.data.diagnosis.size() <= 180 &&
+          request.resource.data.notes is string && request.resource.data.notes.size() <= 1200 &&
+          request.resource.data.joint in ['knee','ankle','elbow','wrist','shoulder'] &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+      match /assessments/{assessmentId} {
+        allow read: if canReadPatient(userId);
+        allow create: if assigned(userId) &&
+          request.resource.data.keys().hasOnly(['joint','flexion','extension','notes','recordedAt']) &&
+          request.resource.data.keys().hasAll(['joint','flexion','extension','notes','recordedAt']) &&
+          request.resource.data.joint in ['knee','ankle','elbow','wrist','shoulder'] &&
+          request.resource.data.flexion is number &&
+          request.resource.data.flexion >= 0 && request.resource.data.flexion <= 180 &&
+          request.resource.data.extension is number &&
+          request.resource.data.extension >= -180 && request.resource.data.extension <= 180 &&
+          request.resource.data.notes is string && request.resource.data.notes.size() <= 1000 &&
+          request.resource.data.recordedAt == request.time;
+        allow update, delete: if false;
+      }
+      match /exerciseLibrary/{exerciseId} {
+        allow read: if role('specialist') && request.auth.uid == userId;
+        allow create, update: if role('specialist') && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['title','joint','instructions','videoUrl','updatedAt']) &&
+          request.resource.data.keys().hasAll(['title','joint','instructions','videoUrl','updatedAt']) &&
+          request.resource.data.title is string &&
+          request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 100 &&
+          request.resource.data.joint in ['knee','ankle','elbow','wrist','shoulder'] &&
+          request.resource.data.instructions is string && request.resource.data.instructions.size() <= 1000 &&
+          validVideo(request.resource.data.videoUrl) &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if role('specialist') && request.auth.uid == userId;
+      }
+      match /care/{careId} {
+        allow read: if careId == 'active' && canReadPatient(userId);
+        allow create, update: if careId == 'active' && assigned(userId) &&
+          request.resource.data.keys().hasOnly([
+            'joint','mode','romMin','romMax','instructions','exercises','repetitions',
+            'videoUrls','weekDays','sessionsTarget','updatedAt'
+          ]) &&
+          request.resource.data.keys().hasAll([
+            'joint','mode','romMin','romMax','instructions','exercises','repetitions',
+            'videoUrls','weekDays','sessionsTarget','updatedAt'
+          ]) &&
+          request.resource.data.joint in ['knee','ankle','elbow','wrist','shoulder'] &&
+          request.resource.data.mode in ['splint','support','rehab'] &&
+          request.resource.data.romMin is number && request.resource.data.romMax is number &&
+          request.resource.data.romMin >= -180 && request.resource.data.romMax <= 180 &&
+          request.resource.data.romMin <= request.resource.data.romMax &&
+          request.resource.data.instructions is string && request.resource.data.instructions.size() <= 1200 &&
+          request.resource.data.exercises is list && request.resource.data.exercises.size() == 3 &&
+          request.resource.data.exercises[0] is string && request.resource.data.exercises[0].size() > 0 && request.resource.data.exercises[0].size() <= 100 &&
+          request.resource.data.exercises[1] is string && request.resource.data.exercises[1].size() > 0 && request.resource.data.exercises[1].size() <= 100 &&
+          request.resource.data.exercises[2] is string && request.resource.data.exercises[2].size() > 0 && request.resource.data.exercises[2].size() <= 100 &&
+          request.resource.data.repetitions is list && request.resource.data.repetitions.size() == 3 &&
+          request.resource.data.repetitions[0] is int && request.resource.data.repetitions[0] >= 0 && request.resource.data.repetitions[0] <= 100 &&
+          request.resource.data.repetitions[1] is int && request.resource.data.repetitions[1] >= 0 && request.resource.data.repetitions[1] <= 100 &&
+          request.resource.data.repetitions[2] is int && request.resource.data.repetitions[2] >= 0 && request.resource.data.repetitions[2] <= 100 &&
+          request.resource.data.videoUrls is list && request.resource.data.videoUrls.size() == 3 &&
+          validVideo(request.resource.data.videoUrls[0]) &&
+          validVideo(request.resource.data.videoUrls[1]) &&
+          validVideo(request.resource.data.videoUrls[2]) &&
+          request.resource.data.weekDays is list &&
+          request.resource.data.weekDays.size() > 0 && request.resource.data.weekDays.size() <= 7 &&
+          request.resource.data.weekDays.hasOnly(['sat','sun','mon','tue','wed','thu','fri']) &&
+          request.resource.data.sessionsTarget is int &&
+          request.resource.data.sessionsTarget >= 0 && request.resource.data.sessionsTarget <= 100 &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+      match /messages/{messageId} {
+        allow read: if canReadPatient(userId);
+        allow create: if canReadPatient(userId) &&
+          request.resource.data.keys().hasOnly(['senderId','text','createdAt']) &&
+          request.resource.data.keys().hasAll(['senderId','text','createdAt']) &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.text is string && request.resource.data.text.size() > 0 &&
+          request.resource.data.text.size() <= 1000 &&
+          request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+      match /days/{dayId} {
+        allow read: if canReadPatient(userId);
+        allow create, update: if role('patient') && request.auth.uid == userId &&
+          dayId.matches('[0-9]{8}') &&
+          request.resource.data.keys().hasOnly(['completed', 'updatedAt']) &&
+          request.resource.data.keys().hasAll(['completed', 'updatedAt']) &&
+          request.resource.data.completed is list &&
+          request.resource.data.completed.size() <= 3 &&
+          request.resource.data.completed.hasOnly([0, 1, 2]) &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+    }
+
+    match /pairRequests/{patientId} {
+      allow read: if signedIn() && (request.auth.uid == patientId ||
+        (role('specialist') && resource.data.specialistId == request.auth.uid));
+      allow create, update: if role('patient') && request.auth.uid == patientId &&
+        profile(patientId).data.assignedSpecialistId == '' &&
+        request.resource.data.keys().hasOnly(['patientId','specialistId','createdAt']) &&
+        request.resource.data.keys().hasAll(['patientId','specialistId','createdAt']) &&
+        request.resource.data.patientId == patientId &&
+        request.resource.data.specialistId is string &&
+        request.resource.data.specialistId != patientId &&
+        profile(request.resource.data.specialistId).data.role == 'specialist' &&
+        request.resource.data.createdAt == request.time;
+      allow delete: if signedIn() && (request.auth.uid == patientId ||
+        (role('specialist') && resource.data.specialistId == request.auth.uid));
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if signedIn() && (resource.data.patientId == request.auth.uid ||
+        (role('specialist') && resource.data.specialistId == request.auth.uid &&
+         assigned(resource.data.patientId)));
+      allow create: if role('patient') &&
+        request.resource.data.keys().hasOnly(['patientId','specialistId','startsAt','kind','status','meetingUrl','createdAt']) &&
+        request.resource.data.keys().hasAll(['patientId','specialistId','startsAt','kind','status','meetingUrl','createdAt']) &&
+        request.resource.data.patientId == request.auth.uid &&
+        request.resource.data.specialistId == profile(request.auth.uid).data.assignedSpecialistId &&
+        request.resource.data.specialistId is string &&
+        profile(request.resource.data.specialistId).data.role == 'specialist' &&
+        request.resource.data.status == 'requested' &&
+        request.resource.data.meetingUrl == '' &&
+        request.resource.data.kind in ['جلسة مرئية','متابعة'] &&
+        request.resource.data.startsAt is timestamp &&
+        request.resource.data.startsAt > request.time &&
+        request.resource.data.createdAt == request.time;
+      allow update: if role('specialist') &&
+        resource.data.specialistId == request.auth.uid &&
+        assigned(resource.data.patientId) &&
+        ((resource.data.status == 'requested' &&
+          request.resource.data.status in ['approved','declined'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','meetingUrl']) &&
+          request.resource.data.meetingUrl is string &&
+          request.resource.data.meetingUrl.size() <= 500 &&
+          (request.resource.data.meetingUrl == '' || request.resource.data.meetingUrl.matches('https://.+')) &&
+          (request.resource.data.status != 'declined' || request.resource.data.meetingUrl == '')) ||
+         (resource.data.status == 'approved' && request.resource.data.status == 'completed' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])));
+      allow delete: if false;
+    }
+  }
+}

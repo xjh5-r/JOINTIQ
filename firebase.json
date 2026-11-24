@@ -1,0 +1,30 @@
+
+{
+  "flutter": {
+    "platforms": {
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "smart-rehab-7ddfa",
+          "configurations": {
+            "web": "1:385000898019:web:98cc2a528aad932a90b4d6"
+          }
+        }
+      }
+    }
+  },
+  "hosting": {
+    "target": "nexora",
+    "public": "build/web",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ]
+  }
+}
